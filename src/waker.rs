@@ -1,12 +1,38 @@
+use crate::yielder::Effect;
 use core::{
+    any::TypeId,
     mem::ManuallyDrop,
     ptr::{self, NonNull},
     task::{self, RawWaker, RawWakerVTable, Waker},
 };
 
+/// Some effect item
+pub struct EffectItem<Item>
+where
+    Item: Effect,
+{
+    pub(crate) item: Item,
+    pub(crate) responder: async_oneshot::Sender<Item::Return>,
+}
+
+impl<Item> EffectItem<Item>
+where
+    Item: Effect,
+{
+    /// Access the value that was yielded
+    pub fn item(&self) -> &Item {
+        &self.item
+    }
+
+    /// Resume the execution
+    pub fn resume(mut self, item: Item::Return) {
+        self.responder.send(item).unwrap();
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct StreamFrame {
-    pub address: usize,
+    pub effect_type: TypeId,
     pub out_ref: NonNull<()>,
     pub prev: NonNull<Option<StreamFrame>>,
 }
@@ -69,25 +95,19 @@ fn get_waker_data(waker: &Waker) -> Option<&WakerData<'_>> {
 }
 
 #[inline]
-pub fn unwrap_inner(waker: &Waker) -> Option<&Waker> {
-    let data = get_waker_data(waker)?;
-    Some(data.inner_waker)
-}
-
-#[inline]
 pub fn find_frame(waker: &Waker) -> Option<StreamFrame> {
     let data = get_waker_data(waker)?;
     Some(data.frame)
 }
 
 #[inline]
-pub fn with_context<Item, F, Output>(
+pub fn with_context<Eff, F, Output>(
     waker: &Waker,
-    stream_address: usize,
-    out_ref: &mut Option<Item>,
+    out_ref: &mut Option<EffectItem<Eff>>,
     func: F,
 ) -> Output
 where
+    Eff: Effect,
     F: FnOnce(&mut task::Context<'_>) -> Output,
 {
     let mut prev = find_frame(waker);
@@ -98,7 +118,7 @@ where
         WakerData {
             inner_waker: waker,
             frame: StreamFrame {
-                address: stream_address,
+                effect_type: TypeId::of::<Eff>(),
                 out_ref: NonNull::new_unchecked(ptr::from_mut(out_ref).cast()),
                 prev: NonNull::new_unchecked(ptr::from_mut(&mut prev)),
             },

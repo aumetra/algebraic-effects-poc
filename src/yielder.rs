@@ -1,29 +1,23 @@
-use core::{
-    future::Future,
-    marker::PhantomData,
-    pin::Pin,
-    task::{self, Poll},
-};
+use core::{any::TypeId, future::Future, task::Poll};
 
-struct YieldFuture<Item> {
-    item: Option<Item>,
-    stream_address: usize,
-}
+use crate::waker::EffectItem;
 
-impl<Item> Future for YieldFuture<Item> {
-    type Output = ();
-
-    #[inline]
-    fn poll(mut self: Pin<&mut Self>, cx: &mut task::Context<'_>) -> Poll<Self::Output> {
-        if self.item.is_none() {
+async fn yield_thing<E>(item: E) -> E::Return
+where
+    E: Effect,
+{
+    let mut item = Some(item);
+    let mut recv = None;
+    core::future::poll_fn(|cx| {
+        if item.is_none() {
             return Poll::Ready(());
         }
 
         let mut frame = crate::waker::find_frame(cx.waker());
         let out_ptr = loop {
             let curr_frame = frame.expect("no matching stream frame found");
-            if curr_frame.address == self.stream_address {
-                let mut out_ptr = curr_frame.out_ref.cast::<Option<Item>>();
+            if curr_frame.effect_type == TypeId::of::<E>() {
+                let mut out_ptr = curr_frame.out_ref.cast::<Option<EffectItem<E>>>();
 
                 // the pointer is _always_ initialized to `None`.
                 #[allow(unsafe_code)]
@@ -40,37 +34,28 @@ impl<Item> Future for YieldFuture<Item> {
         };
 
         assert!(out_ptr.is_none(), "double yield. slow down, bestie");
-        *out_ptr = self.item.take();
+        let (sender, receiver) = async_oneshot::oneshot();
+        *out_ptr = Some(EffectItem {
+            item: item.take().unwrap(),
+            responder: sender,
+        });
+
+        recv = Some(receiver);
 
         Poll::Pending
-    }
+    })
+    .await;
+
+    recv.unwrap().await.unwrap()
 }
 
-impl<Item> Unpin for YieldFuture<Item> {}
+/// Trait implemented to make an effect actually happen
+pub trait Effect: Sized + 'static {
+    /// Type of the value that is being returned
+    type Return;
 
-/// Handle to allow you to yield something from the stream
-pub struct Yielder<Item> {
-    _marker: PhantomData<Item>,
-    stream_address: usize,
-}
-
-impl<Item> Yielder<Item> {
-    #[inline]
-    pub(crate) fn new(stream_address: usize) -> Self {
-        Self {
-            _marker: PhantomData,
-            stream_address,
-        }
-    }
-
-    /// Yield an item from the stream
-    #[inline]
-    pub async fn yield_item(&mut self, item: Item) {
-        let future = YieldFuture {
-            item: Some(item),
-            stream_address: self.stream_address,
-        };
-
-        future.await;
+    /// Process an effect. Panics if it's not installed
+    fn process(item: Self) -> impl Future<Output = Self::Return> {
+        yield_thing(item)
     }
 }

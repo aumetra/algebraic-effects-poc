@@ -1,21 +1,20 @@
-use crate::yielder::Yielder;
+use crate::{waker::EffectItem, yielder::Effect};
 use core::{
     future::Future,
     hint::unreachable_unchecked,
     marker::PhantomData,
     pin::Pin,
-    ptr,
     task::{self, Poll},
 };
 use futures_core::{FusedStream, Stream};
 use pin_project_lite::pin_project;
 
 #[inline]
-pub fn init<F, Fut, Yieldr, Item>(func: F) -> impl Stream<Item = Item>
+pub fn init<F, Fut, Item>(func: F) -> impl Stream<Item = EffectItem<Item>>
 where
-    F: FnOnce(Yieldr) -> Fut,
+    F: FnOnce() -> Fut,
     Fut: Future<Output = ()>,
-    Yieldr: From<Yielder<Item>>,
+    Item: Effect,
 {
     AsynkStrim::Initial { func: Some(func) }
 }
@@ -28,7 +27,7 @@ pin_project! {
     /// Doing this will trigger undefined behaviour.
     #[project = AsynkStrimProj]
     #[project(!Unpin)]
-    enum AsynkStrim<F, Fut, Yieldr, Item> {
+    enum AsynkStrim<F, Fut, Item> {
         Initial {
             func: Option<F>,
         },
@@ -39,22 +38,20 @@ pin_project! {
         Done,
         MarkerStuff {
             _item: PhantomData<Item>,
-            _yieldr: PhantomData<Yieldr>,
         }
     }
 }
 
-impl<F, Fut, Yieldr, Item> Stream for AsynkStrim<F, Fut, Yieldr, Item>
+impl<F, Fut, Item> Stream for AsynkStrim<F, Fut, Item>
 where
-    F: FnOnce(Yieldr) -> Fut,
+    F: FnOnce() -> Fut,
     Fut: Future<Output = ()>,
-    Yieldr: From<Yielder<Item>>,
+    Item: Effect,
 {
-    type Item = Item;
+    type Item = EffectItem<Item>;
 
     #[inline]
     fn poll_next(mut self: Pin<&mut Self>, cx: &mut task::Context<'_>) -> Poll<Option<Self::Item>> {
-        let stream_address = ptr::from_ref(self.as_ref().get_ref()) as usize;
         loop {
             match self.as_mut().project() {
                 AsynkStrimProj::Initial { func } => {
@@ -64,16 +61,14 @@ where
                     // we actually only do this to be able to use `.take()` to remove the function from the future.
                     #[allow(unsafe_code)]
                     let func = unsafe { func.take().unwrap_unchecked() };
-                    let fut = func(<_>::from(Yielder::new(stream_address)));
+                    let fut = func();
 
                     self.set(Self::Progress { fut });
                 }
                 AsynkStrimProj::Progress { fut, .. } => {
                     let mut out = None;
                     let poll_output =
-                        crate::waker::with_context(cx.waker(), stream_address, &mut out, |cx| {
-                            fut.poll(cx)
-                        });
+                        crate::waker::with_context(cx.waker(), &mut out, |cx| fut.poll(cx));
 
                     match (poll_output, out) {
                         (Poll::Ready(()), ..) => self.set(AsynkStrim::Done),
@@ -95,11 +90,11 @@ where
     }
 }
 
-impl<F, Fut, Y, Item> FusedStream for AsynkStrim<F, Fut, Y, Item>
+impl<F, Fut, Item> FusedStream for AsynkStrim<F, Fut, Item>
 where
-    F: FnOnce(Y) -> Fut,
+    F: FnOnce() -> Fut,
     Fut: Future<Output = ()>,
-    Y: From<Yielder<Item>>,
+    Item: Effect,
 {
     #[inline]
     fn is_terminated(&self) -> bool {
