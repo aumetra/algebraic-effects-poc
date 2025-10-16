@@ -1,72 +1,18 @@
-# asynk-strim
+# algebraic-effects
 
-Like `async-stream` but without macros. Like `async-fn-stream` but a little more efficient.
+Did you ever want to use algebraic effects on stable Rust? And did you want it macro-free?
+And did you want to use it on no_std with only alloc support?
+No?
 
-Features:
+Well, now you can!
 
-- macroless API
-- one dependency (besides `futures-core` which I don't count since it provides the `Stream` definition)
-- `no_std`-compatible, zero allocations
+This is a fork of my [asynk-strim](https://github.com/aumetra/asynk-strim) crate using the same waker-based approach to
+yield up to the correct stream.
 
-### ⚠ Important
+I just glued that together with `async-oneshot` and changed the internal routing logic to route by `TypeId`.
 
-This crate adds a wrapper around the wakers that contains data and pointers needed to yield items.
-Crates like [`embassy`](https://embassy.dev) use a similar approach and will therefore clash with us.
-
-If you run into this issue (which will manifest as a runtime panic), you can use the `unwrap_waker` function.
-This function will wrap a future and remove the waker wrapper.
-
-While you can't use the yielder inside the unwrapped future, stuff like `embassy` should work again.
-
-## Example
-
-```rust
-use futures_lite::stream;
-use std::pin::pin;
-
-let stream = pin!(asynk_strim::stream_fn(|mut yielder| async move {
-    yielder.yield_item("hello world!").await;
-    yielder.yield_item("pretty neato, ain't it?").await;
-}));
-
-let mut stream = stream::block_on(stream);
-assert_eq!(stream.next(), Some("hello world!"));
-assert_eq!(stream.next(), Some("pretty neato, ain't it?"));
-assert_eq!(stream.next(), None);
-```
-
-## Comparisons
-
-### `async-stream`
-
-In comparison to `async-stream` we offer the following advantages:
-
-- no macros
-- slightly faster performance
-- `no_std` support
-
-### `async-fn-stream`
-
-In comparison to `async-stream` we offer the following advantages:
-
-- no allocations
-- slightly faster performance
-- `no_std` support
-
-## Acknowledgements
-
-This crate combines approaches from the following crates:
-
-- [`async-stream`][async-stream]
-- [`async-fn-stream`][async-fn-stream]
-- The PR by Sabrina Jewson adding a [function-based API to `async-stream`][sabrina-pr]
-- The experimental PR by Hyeonu Park using [the waker-based approach][hyeonu-pr]
+And boom. `algebraic-effects` was born. We essentially just piggy-back off of async. 
 
 ## License
 
 Licensed under tither the MIT or Apache 2.0 license (at your choosing)
-
-[async-stream]: https://github.com/tokio-rs/async-stream
-[async-fn-stream]: https://github.com/dmitryvk/async-fn-stream
-[sabrina-pr]: https://github.com/tokio-rs/async-stream/pull/74
-[hyeonu-pr]: https://github.com/tokio-rs/async-stream/pull/105
